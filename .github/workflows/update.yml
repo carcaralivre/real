@@ -1,8 +1,6 @@
 name: Update data and publish
 
 on:
-  schedule:
-    - cron: "23 21 * * *" # every day at 18:23 Brasília time, after the PTAX close
   push:
     branches: [main]
   workflow_dispatch:
