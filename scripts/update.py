@@ -6,9 +6,12 @@ Sources (free, no API key):
   - Central Bank of Brazil, SGS 433:  IPCA, monthly change (%)
   - Central Bank of Brazil, SGS 1:    commercial USD/BRL (selling), daily rate (PTAX)
   - FRED (St. Louis Fed), CPIAUCSL: US consumer price index
+    (fallbacks: BLS series CUSR0000SA0, the same index, then the CPI implied by
+    the previous data.json; US CPI is monthly, so a stale copy costs little)
 
-Standard library only. If a source fails or returns something odd, the script
-exits with an error and the previous data.json is left untouched.
+Standard library only. If a Central Bank source fails or anything returns
+something odd, the script exits with an error and the previous data.json is
+left untouched.
 """
 
 import csv
@@ -23,11 +26,12 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parent.parent / "docs" / "data.json"
 SGS = "https://api.bcb.gov.br/dados/serie/bcdata.sgs.{code}/dados?formato=json&dataInicial={start}&dataFinal={end}"
 FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=CPIAUCSL&cosd=1994-01-01"
+BLS = "https://api.bls.gov/publicAPI/v1/timeseries/data/CUSR0000SA0?startyear={start}&endyear={end}"
 FIRST_MONTH = (1994, 7)  # launch of the real
 MIN_MONTHS = 388  # Jul 1994 to Oct 2026; the series only grows
 
 
-def fetch(url, tries=5):
+def fetch(url, tries=5, timeout=60):
     last = None
     for attempt in range(tries):
         try:
@@ -38,7 +42,7 @@ def fetch(url, tries=5):
                     "Accept": "application/json, text/csv, */*",
                 },
             )
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 body = resp.read().decode("utf-8-sig")
             if body.strip():
                 return body
@@ -67,17 +71,58 @@ def next_month(ym):
     return (y + 1, 1) if m == 12 else (y, m + 1)
 
 
-def us_cpi():
-    """US CPI by month, filling unpublished months by geometric interpolation."""
+def warn(msg):
+    print(f"::warning::{msg}")
+
+
+def fred_cpi():
     cpi = {}
-    for row in csv.DictReader(io.StringIO(fetch(FRED))):
+    for row in csv.DictReader(io.StringIO(fetch(FRED, tries=3, timeout=30))):
         try:
             y, m, _ = row["observation_date"].split("-")
             cpi[(int(y), int(m))] = float(row["CPIAUCSL"])
         except (KeyError, ValueError):
             continue  # month without data (e.g. Oct 2025)
+    if len(cpi) < MIN_MONTHS:
+        raise RuntimeError(f"FRED CPI too short: {len(cpi)} months")
+    return cpi
+
+
+def bls_cpi(start_year, end_year):
+    """CPI-U, seasonally adjusted (the index behind FRED's CPIAUCSL)."""
+    body = json.loads(fetch(BLS.format(start=start_year, end=end_year), tries=3, timeout=30))
+    if body.get("status") != "REQUEST_SUCCEEDED":
+        raise RuntimeError(f"BLS: {body.get('status')} {body.get('message')}")
+    cpi = {}
+    for row in body["Results"]["series"][0]["data"]:
+        if row.get("period", "").startswith("M") and row["period"] != "M13":
+            try:
+                cpi[(int(row["year"]), int(row["period"][1:]))] = float(row["value"])
+            except ValueError:
+                continue  # "-" for a month without data
     if not cpi:
-        raise RuntimeError("US CPI came back empty")
+        raise RuntimeError("BLS CPI came back empty")
+    return cpi
+
+
+def previous_cpi():
+    """US CPI implied by the previous data.json, relative to its base month.
+
+    ipca_cpi / ipca = cpi(month) / cpi(base), so the old file carries the whole
+    series; only ratios matter for the adjustment.
+    """
+    old = json.loads(OUT.read_text(encoding="utf-8"))
+    out = {}
+    for ym, a, b in zip(old["months"], old["ipca"], old["ipca_cpi"]):
+        y, m = ym.split("-")
+        out[(int(y), int(m))] = b / a
+    if len(out) < MIN_MONTHS:
+        raise RuntimeError("previous data.json too short")
+    return out
+
+
+def fill_gaps(cpi):
+    """Fills unpublished months by geometric interpolation."""
     months = sorted(cpi)
     cur = months[0]
     while cur < months[-1]:
@@ -89,6 +134,28 @@ def us_cpi():
             cpi[cur] = cpi[prev] * (cpi[nxt] / cpi[prev]) ** (step / span)
         cur = next_month(cur)
     return cpi
+
+
+def us_cpi():
+    """US CPI by month. FRED first; if it is down, BLS spliced onto the
+    previous data.json; if that fails too, the previous data.json alone."""
+    try:
+        return fill_gaps(fred_cpi())
+    except Exception as exc:
+        warn(f"FRED unavailable ({exc}); trying BLS + previous data.json")
+    old = previous_cpi()
+    try:
+        year = dt.date.today().year
+        recent = bls_cpi(year - 2, year)
+        # Splice on the earliest BLS month, which the old file has with a published value
+        anchor = min(k for k in recent if k in old)
+        scale = old[anchor] / recent[anchor]
+        cpi = {k: v for k, v in old.items() if k < anchor}
+        cpi.update({k: v * scale for k, v in recent.items()})
+        return fill_gaps(cpi)
+    except Exception as exc:
+        warn(f"BLS unavailable ({exc}); keeping the US CPI from the previous data.json")
+    return old
 
 
 def build():

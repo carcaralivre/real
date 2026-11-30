@@ -15,7 +15,7 @@ Each line can be toggled on and off and the period can be narrowed; the axes adj
 
 ## How the data is updated
 
-The workflow `.github/workflows/update.yml` runs every day at 18:23 Brasília time. It executes `scripts/update.py`, which fetches the series, recomputes everything and writes `docs/data.json`. If anything changed, the file is committed to the repository and the page is republished on GitHub Pages. If a source fails, the previous data is kept.
+The workflow `.github/workflows/update.yml` runs on demand (Actions → Update data and publish → Run workflow) and on every push to `main`. It executes `scripts/update.py`, which fetches the series, recomputes everything and writes `docs/data.json`. If anything changed, the file is committed to the repository and the page is republished on GitHub Pages. If a Central Bank source fails, the previous data is kept. If FRED is down, the US index comes from the BLS (series CUSR0000SA0, the same index) spliced onto the previous data, or, failing that, from the previous data alone.
 
 Sources, all free and without API keys:
 
@@ -24,7 +24,7 @@ Sources, all free and without API keys:
 | Commercial USD/BRL (selling), monthly average | Central Bank of Brazil, SGS | 3698 |
 | Commercial USD/BRL (selling), daily rate | Central Bank of Brazil, SGS | 1 |
 | IPCA, monthly change | Central Bank of Brazil, SGS | 433 |
-| US consumer price index | FRED (St. Louis Fed) | CPIAUCSL |
+| US consumer price index | FRED (St. Louis Fed); fallback: BLS | CPIAUCSL; CUSR0000SA0 |
 
 ## Running locally
 
