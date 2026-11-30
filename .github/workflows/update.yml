@@ -23,8 +23,10 @@ jobs:
         with:
           python-version: "3.13"
 
+      # Data is only fetched when the workflow is run by hand; a push just republishes the page.
       - name: Fetch new data
         id: data
+        if: github.event_name == 'workflow_dispatch'
         continue-on-error: true
         run: python scripts/update.py
 
